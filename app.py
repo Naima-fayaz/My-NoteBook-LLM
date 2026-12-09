@@ -1,4 +1,5 @@
 import json
+import time
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
@@ -45,17 +46,31 @@ def read_pdfs(files):
 
 def generate(prompt, as_json=False):
     """Call Gemini. Returns (text, error)."""
-    try:
-        config = types.GenerateContentConfig(
-            response_mime_type="application/json" if as_json else "text/plain"
-        )
-        res = client.models.generate_content(model=MODEL, contents=prompt, config=config)
-        return res.text, None
-    except Exception as e:
-        if "429" in str(e):
-            return None, ("This model's free quota is used up or not available. "
-                          "Pick a different model in the sidebar and try again.")
-        return None, f"Gemini error: {e}"
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json" if as_json else "text/plain"
+    )
+    # try the chosen model first, then the others as backup
+    order = [MODEL] + [m for m in MODELS if m != MODEL]
+    last_error = ""
+    for model in order[:3]:
+        for attempt in range(2):  # one retry per model
+            try:
+                res = client.models.generate_content(
+                    model=model, contents=prompt, config=config)
+                return res.text, None
+            except Exception as e:
+                last_error = str(e)
+                busy = "503" in last_error or "UNAVAILABLE" in last_error
+                if busy and attempt == 0:
+                    time.sleep(3)   # wait a bit, then retry same model
+                    continue
+                break               # quota/other error -> next model
+    if "429" in last_error:
+        return None, ("The free quota is used up on these models. "
+                      "Wait a bit or pick a different model in the sidebar.")
+    if "503" in last_error or "UNAVAILABLE" in last_error:
+        return None, "Gemini is busy right now. Wait a minute and try again."
+    return None, f"Gemini error: {last_error}"
 
 
 def ask(question, sources):
