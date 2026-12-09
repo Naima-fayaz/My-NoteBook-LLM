@@ -2,12 +2,29 @@ import streamlit as st
 from pypdf import PdfReader
 from google import genai
 
-MODEL = "gemini-flash-latest"
-
 st.set_page_config(page_title="My Notebook", page_icon="📓", layout="wide")
 st.title("📓 My Notebook")
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+
+
+@st.cache_resource
+def pick_model():
+    """Ask Gemini which models this key can use, and pick a Flash one."""
+    skip = ("lite", "image", "tts", "live", "audio", "embedding", "robotics")
+    names = []
+    for m in client.models.list():
+        actions = m.supported_actions or []
+        name = m.name.replace("models/", "")
+        if "generateContent" in actions and "flash" in name:
+            if not any(s in name for s in skip):
+                names.append(name)
+    # newest-looking name first (gemini-3... before gemini-2.5...)
+    names.sort(reverse=True)
+    return names[0] if names else "gemini-2.5-flash"
+
+
+MODEL = pick_model()
 
 
 def read_pdfs(files):
@@ -41,6 +58,7 @@ QUESTION: {question}"""
 # ---------- Sidebar: sources ----------
 with st.sidebar:
     st.header("Sources")
+    st.caption(f"Model: {MODEL}")
     files = st.file_uploader("Upload PDFs", type="pdf", accept_multiple_files=True)
 
 if not files:
