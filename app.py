@@ -1,6 +1,8 @@
+import io
 import json
 import time
 import streamlit as st
+from gtts import gTTS
 from pypdf import PdfReader
 from google import genai
 from google.genai import types
@@ -188,6 +190,39 @@ def tree_to_outline(node, depth=0):
     return out
 
 
+def make_script(sources, turns):
+    prompt = f"""Write a friendly podcast conversation between two hosts, Alex and Sam,
+explaining the sources below to a student. About {turns} short turns in total,
+alternating Alex, Sam, Alex, Sam... Keep each turn 1-3 sentences, casual and clear,
+no stage directions or emojis. Start with a quick hello, end with a short wrap-up.
+Use only the sources.
+Return ONLY a JSON list. Each item: {{"speaker": "Alex", "text": "..."}}
+
+SOURCES:
+{sources}"""
+    text, err = generate(prompt, as_json=True)
+    if err:
+        return None, err
+    try:
+        script = parse_json(text)
+        return script[:turns + 4], None
+    except Exception:
+        return None, "Couldn't read the script the AI made. Try again."
+
+
+def make_audio(script):
+    """Turn the script into one mp3. Alex = US accent, Sam = UK accent."""
+    accents = {"Alex": "com", "Sam": "co.uk"}
+    buf = io.BytesIO()
+    for line in script:
+        text = str(line.get("text", "")).strip()
+        if not text:
+            continue
+        tld = accents.get(line.get("speaker", "Alex"), "com")
+        gTTS(text=text, lang="en", tld=tld).write_to_fp(buf)
+    return buf.getvalue()
+
+
 # ---------- Sidebar ----------
 with st.sidebar:
     st.header("Sources")
@@ -210,11 +245,13 @@ if st.session_state.get("files_key") != key:
     st.session_state.quiz_id = 0
     st.session_state.quiz_done = False
     st.session_state.mindmap = None
+    st.session_state.script = None
+    st.session_state.audio = None
 
 st.sidebar.success(f"Loaded {len(files)} file(s)")
 
-tab_chat, tab_sum, tab_cards, tab_quiz, tab_map = st.tabs(
-    ["💬 Chat", "📝 Summary", "🃏 Flashcards", "❓ Quiz", "🧠 Mind map"]
+tab_chat, tab_sum, tab_cards, tab_quiz, tab_map, tab_audio = st.tabs(
+    ["💬 Chat", "📝 Summary", "🃏 Flashcards", "❓ Quiz", "🧠 Mind map", "🎧 Audio"]
 )
 
 # ---------- Chat ----------
@@ -313,6 +350,35 @@ with tab_map:
             st.warning("Couldn't draw the diagram, showing the outline instead.")
         with st.expander("Text outline"):
             st.markdown(tree_to_outline(st.session_state.mindmap))
+
+# ---------- Audio overview ----------
+with tab_audio:
+    st.caption("Two AI hosts talk through your sources like a podcast.")
+    turns = st.slider("Length (number of turns)", 4, 12, 8)
+    if st.button("Generate audio overview"):
+        with st.spinner("Writing the script..."):
+            script, err = make_script(st.session_state.sources, turns)
+        if err:
+            st.error(err)
+        else:
+            try:
+                with st.spinner("Recording the voices..."):
+                    audio = make_audio(script)
+                st.session_state.script = script
+                st.session_state.audio = audio
+            except Exception as e:
+                st.session_state.script = script
+                st.session_state.audio = None
+                st.error(f"Couldn't make the audio ({e}). The script is below.")
+
+    if st.session_state.audio:
+        st.audio(st.session_state.audio, format="audio/mp3")
+        st.download_button("Download audio", st.session_state.audio,
+                           file_name="audio_overview.mp3", mime="audio/mp3")
+    if st.session_state.script:
+        with st.expander("Script"):
+            for line in st.session_state.script:
+                st.markdown(f"**{line.get('speaker', '')}:** {line.get('text', '')}")
 
 # ---------- Chat input (must stay at the bottom) ----------
 if question := st.chat_input("Ask something about your sources..."):
