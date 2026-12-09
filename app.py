@@ -20,7 +20,7 @@ def get_models():
             if not any(s in name for s in skip):
                 names.append(name)
     # put the usual free-tier friendly ones first
-    favorites = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+    favorites = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
     names.sort()
     first = [n for n in favorites if n in names]
     rest = [n for n in names if n not in first]
