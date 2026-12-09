@@ -9,9 +9,9 @@ client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
 
 @st.cache_resource
-def pick_model():
-    """Ask Gemini which models this key can use, and pick a Flash one."""
-    skip = ("lite", "image", "tts", "live", "audio", "embedding", "robotics")
+def get_models():
+    """Ask Gemini which models this key can use (Flash ones only)."""
+    skip = ("image", "tts", "live", "audio", "embedding", "robotics", "omni", "preview")
     names = []
     for m in client.models.list():
         actions = m.supported_actions or []
@@ -19,12 +19,15 @@ def pick_model():
         if "generateContent" in actions and "flash" in name:
             if not any(s in name for s in skip):
                 names.append(name)
-    # newest-looking name first (gemini-3... before gemini-2.5...)
-    names.sort(reverse=True)
-    return names[0] if names else "gemini-2.5-flash"
+    # put the usual free-tier friendly ones first
+    favorites = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+    names.sort()
+    first = [n for n in favorites if n in names]
+    rest = [n for n in names if n not in first]
+    return first + rest or ["gemini-2.5-flash"]
 
 
-MODEL = pick_model()
+MODELS = get_models()
 
 
 def read_pdfs(files):
@@ -52,13 +55,16 @@ QUESTION: {question}"""
         return client.models.generate_content(model=MODEL, contents=prompt).text
     except Exception as e:
         # show the real error (Streamlit hides uncaught ones)
+        if "429" in str(e):
+            return ("⚠️ This model's free quota is used up or not available. "
+                    "Pick a different model in the sidebar and try again.")
         return f"⚠️ Gemini error: {e}"
 
 
 # ---------- Sidebar: sources ----------
 with st.sidebar:
     st.header("Sources")
-    st.caption(f"Model: {MODEL}")
+    MODEL = st.selectbox("Model", MODELS)
     files = st.file_uploader("Upload PDFs", type="pdf", accept_multiple_files=True)
 
 if not files:
