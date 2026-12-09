@@ -100,6 +100,79 @@ SOURCES:
         return None, "Couldn't read the flashcards the AI made. Try again."
 
 
+def parse_json(text):
+    clean = text.replace("```json", "").replace("```", "").strip()
+    return json.loads(clean)
+
+
+def make_quiz(sources, n):
+    prompt = f"""Create a {n}-question multiple choice quiz from the sources below.
+Return ONLY a JSON list. Each item must look like:
+{{"question": "...", "options": ["A text", "B text", "C text", "D text"],
+"answer": 0, "explanation": "one short sentence"}}
+"answer" is the index (0-3) of the correct option. Use exactly 4 options.
+Use only the sources.
+
+SOURCES:
+{sources}"""
+    text, err = generate(prompt, as_json=True)
+    if err:
+        return None, err
+    try:
+        return parse_json(text), None
+    except Exception:
+        return None, "Couldn't read the quiz the AI made. Try again."
+
+
+def make_mindmap(sources):
+    prompt = f"""Make a mind map of the sources below as a JSON tree.
+Format: {{"title": "main topic", "children": [{{"title": "branch", "children": [...]}}]}}
+Rules: max 6 main branches, max 4 sub-points per branch, max 3 levels deep,
+keep every title under 6 words. Use only the sources.
+
+SOURCES:
+{sources}"""
+    text, err = generate(prompt, as_json=True)
+    if err:
+        return None, err
+    try:
+        return parse_json(text), None
+    except Exception:
+        return None, "Couldn't read the mind map the AI made. Try again."
+
+
+def tree_to_dot(tree):
+    """Turn the JSON tree into Graphviz DOT text."""
+    lines = ["digraph G {", "rankdir=LR;",
+             'node [shape=box, style="rounded,filled", fillcolor="#eeeeee", '
+             'fontname="Helvetica"];']
+    counter = [0]
+
+    def clean(t):
+        return str(t).replace('"', "'").replace("\\", "")
+
+    def walk(node, parent=None, depth=0):
+        my_id = f"n{counter[0]}"
+        counter[0] += 1
+        fill = ["#ffd54f", "#90caf9", "#a5d6a7", "#f8bbd0"][min(depth, 3)]
+        lines.append(f'{my_id} [label="{clean(node.get("title", ""))}", fillcolor="{fill}"];')
+        if parent:
+            lines.append(f"{parent} -> {my_id};")
+        for child in node.get("children", []) or []:
+            walk(child, my_id, depth + 1)
+
+    walk(tree)
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def tree_to_outline(node, depth=0):
+    out = "  " * depth + "- " + str(node.get("title", "")) + "\n"
+    for child in node.get("children", []) or []:
+        out += tree_to_outline(child, depth + 1)
+    return out
+
+
 # ---------- Sidebar ----------
 with st.sidebar:
     st.header("Sources")
@@ -118,10 +191,16 @@ if st.session_state.get("files_key") != key:
     st.session_state.messages = []
     st.session_state.summary = None
     st.session_state.cards = None
+    st.session_state.quiz = None
+    st.session_state.quiz_id = 0
+    st.session_state.quiz_done = False
+    st.session_state.mindmap = None
 
 st.sidebar.success(f"Loaded {len(files)} file(s)")
 
-tab_chat, tab_sum, tab_cards = st.tabs(["💬 Chat", "📝 Summary", "🃏 Flashcards"])
+tab_chat, tab_sum, tab_cards, tab_quiz, tab_map = st.tabs(
+    ["💬 Chat", "📝 Summary", "🃏 Flashcards", "❓ Quiz", "🧠 Mind map"]
+)
 
 # ---------- Chat ----------
 with tab_chat:
@@ -145,7 +224,7 @@ with tab_sum:
 
 # ---------- Flashcards ----------
 with tab_cards:
-    n = st.slider("How many cards?", 5, 20, 10)
+    n = st.slider("How many cards?", 2, 20, 10)
     if st.button("Generate flashcards"):
         with st.spinner("Making flashcards..."):
             cards, err = make_flashcards(st.session_state.sources, n)
@@ -158,6 +237,67 @@ with tab_cards:
         for i, c in enumerate(st.session_state.cards, start=1):
             with st.expander(f"{i}. {c.get('front', '')}"):
                 st.write(c.get("back", ""))
+
+# ---------- Quiz ----------
+with tab_quiz:
+    qn = st.slider("How many questions?", 2, 15, 5)
+    if st.button("Generate quiz"):
+        with st.spinner("Writing quiz..."):
+            quiz, err = make_quiz(st.session_state.sources, qn)
+        if err:
+            st.error(err)
+        else:
+            st.session_state.quiz = quiz
+            st.session_state.quiz_id += 1   # fresh radio buttons
+            st.session_state.quiz_done = False
+
+    quiz = st.session_state.quiz
+    if quiz:
+        qid = st.session_state.quiz_id
+        for i, q in enumerate(quiz):
+            st.markdown(f"**{i + 1}. {q.get('question', '')}**")
+            st.radio("Choose one", q.get("options", []), index=None,
+                     key=f"q{qid}_{i}", label_visibility="collapsed")
+            if st.session_state.quiz_done:
+                options = q.get("options", [])
+                correct = options[q.get("answer", 0)] if options else ""
+                picked = st.session_state.get(f"q{qid}_{i}")
+                if picked == correct:
+                    st.success(f"Correct! {q.get('explanation', '')}")
+                else:
+                    st.error(f"Answer: {correct}. {q.get('explanation', '')}")
+
+        if st.button("Check answers"):
+            st.session_state.quiz_done = True
+            st.rerun()
+
+        if st.session_state.quiz_done:
+            score = 0
+            for i, q in enumerate(quiz):
+                options = q.get("options", [])
+                correct = options[q.get("answer", 0)] if options else ""
+                if st.session_state.get(f"q{qid}_{i}") == correct:
+                    score += 1
+            st.subheader(f"Score: {score} / {len(quiz)}")
+
+# ---------- Mind map ----------
+with tab_map:
+    if st.button("Generate mind map"):
+        with st.spinner("Drawing mind map..."):
+            tree, err = make_mindmap(st.session_state.sources)
+        if err:
+            st.error(err)
+        else:
+            st.session_state.mindmap = tree
+
+    if st.session_state.mindmap:
+        try:
+            st.graphviz_chart(tree_to_dot(st.session_state.mindmap),
+                              use_container_width=True)
+        except Exception:
+            st.warning("Couldn't draw the diagram, showing the outline instead.")
+        with st.expander("Text outline"):
+            st.markdown(tree_to_outline(st.session_state.mindmap))
 
 # ---------- Chat input (must stay at the bottom) ----------
 if question := st.chat_input("Ask something about your sources..."):
