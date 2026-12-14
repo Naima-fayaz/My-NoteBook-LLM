@@ -1,7 +1,10 @@
 import io
 import json
+import re
 import time
+import requests
 import streamlit as st
+from bs4 import BeautifulSoup
 from gtts import gTTS
 from pypdf import PdfReader
 from google import genai
@@ -223,20 +226,101 @@ def make_audio(script):
     return buf.getvalue()
 
 
+def is_youtube(url):
+    return "youtube.com" in url or "youtu.be" in url
+
+
+def read_website(url):
+    """Download a web page and return (tagged_text, error)."""
+    try:
+        r = requests.get(url, timeout=20,
+                         headers={"User-Agent": "Mozilla/5.0 (compatible; MyNotebook/1.0)"})
+        r.raise_for_status()
+    except Exception as e:
+        return None, f"Couldn't open {url} ({e})"
+    if "html" not in r.headers.get("content-type", "") and "text" not in r.headers.get("content-type", ""):
+        return None, f"{url} isn't a normal web page (PDF links: download and upload the file instead)."
+    soup = BeautifulSoup(r.text, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form", "noscript"]):
+        tag.decompose()
+    text = soup.get_text("\n")
+    text = re.sub(r"\n\s*\n+", "\n", text).strip()
+    if len(text) < 200:
+        return None, f"Couldn't find readable text on {url} (the site may block bots or need JavaScript)."
+    text = text[:60000]
+    # split into sections so answers can cite "page N"
+    chunks = [text[i:i + 3000] for i in range(0, len(text), 3000)]
+    tagged = "\n\n".join(f"[Source: {url} | Page {n}]\n{c}" for n, c in enumerate(chunks, start=1))
+    return tagged, None
+
+
+def read_youtube(url):
+    """Let Gemini watch the video and write detailed notes (public videos only)."""
+    prompt = ("Watch this video and write detailed, transcript-style notes: everything that is "
+              "said and shown, in order, with timestamps like [mm:ss]. No intro or outro text.")
+    content = types.Content(parts=[
+        types.Part(file_data=types.FileData(file_uri=url)),
+        types.Part(text=prompt),
+    ])
+    text, err = generate(content)
+    if err:
+        return None, f"Couldn't read the video ({err}). It must be a public video, and very long ones may fail."
+    return f"[Source: {url} | Page 1]\n{text}", None
+
+
 # ---------- Sidebar ----------
 with st.sidebar:
     st.header("Sources")
     MODEL = st.selectbox("Model", MODELS)
     files = st.file_uploader("Upload PDFs", type="pdf", accept_multiple_files=True)
 
-if not files:
-    st.info("Upload a PDF in the sidebar to get started.")
+    st.subheader("Add links")
+    st.caption("Websites or YouTube videos, one per line")
+    link_box = st.text_area("Links", label_visibility="collapsed",
+                            placeholder="https://...", height=100)
+    col1, col2 = st.columns(2)
+    add_clicked = col1.button("Add links")
+    clear_clicked = col2.button("Clear links")
+
+if "links" not in st.session_state:
+    st.session_state.links = {}   # url -> tagged text
+
+if clear_clicked:
+    st.session_state.links = {}
+
+if add_clicked:
+    for url in [u.strip() for u in link_box.splitlines() if u.strip()]:
+        if url in st.session_state.links:
+            continue
+        if not url.startswith("http"):
+            st.sidebar.error(f"Not a link: {url}")
+            continue
+        with st.sidebar:
+            with st.spinner(f"Reading {url[:40]}..."):
+                if is_youtube(url):
+                    text, err = read_youtube(url)
+                else:
+                    text, err = read_website(url)
+        if err:
+            st.sidebar.error(err)
+        else:
+            st.session_state.links[url] = text
+
+if st.session_state.links:
+    with st.sidebar.expander(f"{len(st.session_state.links)} link(s) added"):
+        for u in st.session_state.links:
+            st.write(u)
+
+if not files and not st.session_state.links:
+    st.info("Upload a PDF or add a link in the sidebar to get started.")
     st.stop()
 
-# Only re-read PDFs when the uploaded files change
-key = tuple((f.name, f.size) for f in files)
+# Only rebuild the sources when the files or links change
+key = (tuple((f.name, f.size) for f in files), tuple(st.session_state.links))
 if st.session_state.get("files_key") != key:
-    st.session_state.sources = read_pdfs(files)
+    pdf_text = read_pdfs(files) if files else ""
+    link_text = "\n\n".join(st.session_state.links.values())
+    st.session_state.sources = (pdf_text + "\n\n" + link_text).strip()
     st.session_state.files_key = key
     st.session_state.messages = []
     st.session_state.summary = None
@@ -248,7 +332,7 @@ if st.session_state.get("files_key") != key:
     st.session_state.script = None
     st.session_state.audio = None
 
-st.sidebar.success(f"Loaded {len(files)} file(s)")
+st.sidebar.success(f"Loaded {len(files)} file(s) and {len(st.session_state.links)} link(s)")
 
 tab_chat, tab_sum, tab_cards, tab_quiz, tab_map, tab_audio = st.tabs(
     ["💬 Chat", "📝 Summary", "🃏 Flashcards", "❓ Quiz", "🧠 Mind map", "🎧 Audio"]
