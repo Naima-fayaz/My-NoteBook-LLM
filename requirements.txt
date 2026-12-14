@@ -2,3 +2,5 @@ streamlit
 pypdf
 google-genai
 gTTS
+requests
+beautifulsoup4
